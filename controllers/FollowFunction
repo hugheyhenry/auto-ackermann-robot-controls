@@ -1,0 +1,152 @@
+import rclpy
+from rclpy.node import Node
+from geometry_msgs.msg import Twist
+from sensor_msgs.msg import LaserScan
+from nav_msgs.msg import Odometry
+import time
+import math
+import numpy as np
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+
+class RobotController(Node):
+    def __init__(self):  
+        super().__init__('robot_controller')
+        self.x = 0.0
+        self.y = 0.0
+        self.v = 0.0       
+        self.w = 0.0
+        self.ranges = 0
+        self.Right = None
+
+        self.x0 = None
+        self.y0 = None
+        self.prevError = None
+        self.prevTime = None 
+
+        self.kd = 0.5
+        self.kp = 0.5
+
+        self.pub = self.create_publisher(Twist, '/cmd_vel', 10)
+        self.create_subscription(Odometry, '/odom', self.odomStuff, 10)
+        self.create_subscription(LaserScan, '/scan', self.lidarStuff,10)
+
+        self.xHistory = []
+        self.yHistory = []
+        self.yDesHistory = []
+        self.thetaHistory = []
+        self.thetaDesHistory = []
+        self.errorHistory = []
+        self.finished = False
+
+    
+
+    def odomStuff(self, msg):
+        self.x = msg.pose.pose.position.x
+        self.y = msg.pose.pose.position.y
+        self.v = msg.twist.twist.linear.x
+        self.w = msg.twist.twist.angular.z
+
+        q = msg.pose.pose.orientation
+        self.theta = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y**2 + q.z **2))
+
+        if self.x0 == None:
+            self.x0 = self.x
+            self.y0 = self.y
+        self.control()
+
+    
+    def lidarStuff(self, msg):
+        return
+
+    def control(self):
+        self.follow()
+
+    def follow(self):
+       
+       
+        x = self.x - self.x0
+        y = self.y - self.y0
+        msg = Twist()
+
+        if x >= 2.0 or self.finished:
+            self.pub.publish(msg)
+            if not self.finished:
+                self.finished = True
+                self.plotResults()
+            return
+     
+        yF = -0.35 * math.sin(math.pi * x)
+        thetaDesired = math.atan2(-0.35 * math.pi * math.cos(math.pi * x),1)
+
+        ky = 1.0
+        ktheta = 1.0
+
+        ey = yF - y
+        thetaR = thetaDesired + math.atan(ky * ey)
+        eTheta = thetaR - self.theta
+        eTheta = math.atan2(math.sin(eTheta), math.cos(eTheta))
+
+        msg.linear.x = 0.1
+        msg.angular.z = ktheta * eTheta
+        self.pub.publish(msg)
+
+        self.xHistory.append(x)
+        self.yHistory.append(y)
+        self.yDesHistory.append(yF)
+        self.thetaHistory.append(self.theta)
+        self.thetaDesHistory.append(thetaDesired)
+        self.errorHistory.append(ey)
+
+    def plotResults(self):
+
+        plt.figure()
+        plt.plot(self.xHistory, self.yHistory,
+             label="Actual")
+        plt.plot(self.xHistory, self.yDesHistory,
+             "--", label="Desired")
+        plt.xlabel("X Position (m)")
+        plt.ylabel("Y Position (m)")
+        plt.title("Sinusoidal Path Tracking")
+        plt.axis("equal")
+        plt.legend()
+        plt.grid()
+        plt.savefig("trajectory.png", dpi=300)
+        plt.close()
+
+        plt.figure()
+        plt.plot(self.xHistory, self.errorHistory)
+        plt.xlabel("X Position (m)")
+        plt.ylabel("Lateral Error (m)")
+        plt.title("Path Tracking Error")
+        plt.grid()
+        plt.savefig("error.png", dpi=300)
+        plt.close()
+
+        plt.figure()
+        plt.plot(self.xHistory, self.thetaHistory,
+             label="Actual")
+        plt.plot(self.xHistory, self.thetaDesHistory,
+             "--", label="Desired")
+        plt.xlabel("X Position (m)")
+        plt.ylabel("Heading (rad)")
+        plt.legend()
+        plt.grid()
+        plt.savefig("heading.png", dpi=300)
+        plt.close()
+
+        rmse = np.sqrt(np.mean(
+            np.array(self.errorHistory)**2))
+
+        print("RMSE:", rmse, "meters") 
+    
+
+def main():
+    rclpy.init()
+    robot = RobotController()
+    rclpy.spin(robot)
+
+if __name__ == '__main__':
+    main()
+    
